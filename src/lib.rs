@@ -17,10 +17,9 @@
 //!   dispatcher, and the message type and channel_msg bit a record goes
 //!   out with by the subprotocol crates.
 //! - `keys`: the authority key and its base58 text form.
-//! - `channels`: server-side mining channels through `channels_sv2`: an
-//!   extranonce allocator, and extended and standard channels that take
-//!   their jobs as the bytes the server sends, validate the shares and keep
-//!   the share accounting.
+//! - `channels`: server-side and client-side mining channels through
+//!   `channels_sv2`: an extranonce allocator, and extended and standard
+//!   channels that keep jobs, validate shares and maintain share accounting.
 //!
 //! Memory rules, which hold for every function here:
 //!
@@ -66,6 +65,8 @@ const _: () = {
     send::<Sv2FfiExtranonceAllocator>();
     send::<Sv2FfiExtendedChannel>();
     send::<Sv2FfiStandardChannel>();
+    send::<Sv2FfiClientExtendedChannel>();
+    send::<Sv2FfiClientStandardChannel>();
 };
 
 /// Success
