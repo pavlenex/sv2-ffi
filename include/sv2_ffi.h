@@ -259,6 +259,10 @@
 // One client extended channel.  Opaque to C.
 typedef struct Sv2FfiClientExtendedChannel Sv2FfiClientExtendedChannel;
 
+// A client-side group mining channel (`channels_sv2::client::group::GroupChannel`).
+// Opaque to C.
+typedef struct Sv2FfiClientGroupChannel Sv2FfiClientGroupChannel;
+
 // One client standard channel.  Opaque to C.
 typedef struct Sv2FfiClientStandardChannel Sv2FfiClientStandardChannel;
 
@@ -898,6 +902,139 @@ int32_t sv2_ffi_client_extended_channel_on_share_rejection(struct Sv2FfiClientEx
 // `ch` must be a live channel and `out` must be writable.
 int32_t sv2_ffi_client_extended_channel_share_accounting(const struct Sv2FfiClientExtendedChannel *ch,
                                                          struct Sv2FfiClientShareAccounting *out);
+
+// Create a client group channel with the given `group_channel_id`.
+// Free with `sv2_ffi_client_group_channel_free()`.
+struct Sv2FfiClientGroupChannel *sv2_ffi_client_group_channel_new(uint32_t group_channel_id);
+
+// # Safety
+// `ch` must be NULL or a pointer from `sv2_ffi_client_group_channel_new()`,
+// not freed before.
+void sv2_ffi_client_group_channel_free(struct Sv2FfiClientGroupChannel *ch);
+
+// Read the group's `group_channel_id` into `*out`.
+//
+// # Safety
+// `ch` must be a live group channel and `out` must be writable.
+int32_t sv2_ffi_client_group_channel_id(const struct Sv2FfiClientGroupChannel *ch, uint32_t *out);
+
+// Add a member `channel_id` with its `full_extranonce_size` (for a
+// standard channel, its extranonce prefix length; for an extended channel,
+// prefix length plus rollable extranonce size).  The first channel sets
+// the group's full extranonce size; later channels with a different size
+// fail with `SV2_FFI_ERR_CH_EXTRANONCE_SIZE`.
+//
+// # Safety
+// `ch` must be a live group channel.
+int32_t sv2_ffi_client_group_channel_add_channel_id(struct Sv2FfiClientGroupChannel *ch,
+                                                    uint32_t channel_id,
+                                                    uint32_t full_extranonce_size);
+
+// Remove `channel_id` from the group channel (no-op if not present).
+//
+// # Safety
+// `ch` must be a live group channel.
+int32_t sv2_ffi_client_group_channel_remove_channel_id(struct Sv2FfiClientGroupChannel *ch,
+                                                       uint32_t channel_id);
+
+// Whether `channel_id` currently belongs to the group channel (false if
+// `ch` is NULL).
+//
+// # Safety
+// `ch` must be NULL or a live group channel.
+bool sv2_ffi_client_group_channel_has_channel_id(const struct Sv2FfiClientGroupChannel *ch,
+                                                 uint32_t channel_id);
+
+// Copy the group's member channel IDs (in unspecified order) into `out`
+// (capacity `cap` elements).
+//
+// When `cap` is smaller than the number of member channels, sets `*needed`
+// (if non-NULL) to the required count and returns `SV2_FFI_ERR_OVERFLOW`
+// without writing `out`; pass `NULL, 0, &needed` to query the count.  On
+// `SV2_FFI_OK`, `*needed` (if non-NULL) receives the count written.
+//
+// # Safety
+// `ch` must be a live group channel, `out` must point at `cap` writable
+// `uint32_t` values (or be NULL when `cap` is 0), and `needed` must be
+// NULL or writable.
+int32_t sv2_ffi_client_group_channel_channel_ids(const struct Sv2FfiClientGroupChannel *ch,
+                                                 uint32_t *out,
+                                                 uint32_t cap,
+                                                 uint32_t *needed);
+
+// The group's full extranonce size (>= 0), `SV2_FFI_ERR_CH_EXTRANONCE_SIZE`
+// before any channel has been added, or `SV2_FFI_ERR_INVALID` if `ch` is
+// NULL.
+//
+// # Safety
+// `ch` must be a live group channel.
+int32_t sv2_ffi_client_group_channel_full_extranonce_size(const struct Sv2FfiClientGroupChannel *ch);
+
+// Handle a NewExtendedMiningJob addressed to this group channel.  A
+// future job (`has_ntime_start` false) is stored in the bounded future
+// queue (evicting the oldest beyond `MAX_FUTURE_JOBS`); otherwise it
+// becomes the group's active job.
+//
+// # Safety
+// `ch` must be a live group channel and `job` must point at a record whose
+// byte fields describe readable memory.
+int32_t sv2_ffi_client_group_channel_on_new_extended_mining_job(struct Sv2FfiClientGroupChannel *ch,
+                                                                const struct Sv2FfiNewExtendedMiningJob *job);
+
+// Handle a mining SetNewPrevHash: activates the matching future job (with
+// `ntime_start` from `msg`) and clears all other future jobs.  Returns
+// `SV2_FFI_ERR_CH_JOB_ID` if `job_id` is not in the future queue, leaving
+// the group channel untouched.
+//
+// # Safety
+// `ch` must be a live group channel and `msg` must be readable.
+int32_t sv2_ffi_client_group_channel_on_set_new_prev_hash(struct Sv2FfiClientGroupChannel *ch,
+                                                          const struct Sv2FfiSetNewPrevHashMining *msg);
+
+// Copy the group's active job into `*out`, writing its variable length
+// fields (`merkle_path`, `coinbase_tx_prefix`, `coinbase_tx_suffix`) into
+// the caller buffer `buf` (capacity `cap`) and pointing the `Sv2FfiBytes`
+// fields of `*out` there.  The resulting `Sv2FfiNewExtendedMiningJob` can
+// be passed directly to `sv2_ffi_client_standard_channel_on_new_group_channel_job()`
+// or `sv2_ffi_client_extended_channel_on_new_extended_mining_job()`.
+//
+// Returns `SV2_FFI_ERR_CH_JOB_ID` when no job is active yet.  When `cap`
+// is smaller than the total bytes needed, sets `*needed` (if non-NULL) to
+// the required capacity and returns `SV2_FFI_ERR_OVERFLOW` without writing
+// `buf` or `*out`; pass `NULL, 0, &needed` to query the required size.  On
+// `SV2_FFI_OK`, `*needed` (if non-NULL) receives the bytes written.
+//
+// # Safety
+// `ch` must be a live group channel, `out` must be writable, `buf` must
+// point at `cap` writable bytes (or be NULL when `cap` is 0), and `needed`
+// must be NULL or writable.
+int32_t sv2_ffi_client_group_channel_active_job(const struct Sv2FfiClientGroupChannel *ch,
+                                                struct Sv2FfiNewExtendedMiningJob *out,
+                                                uint8_t *buf,
+                                                uint32_t cap,
+                                                uint32_t *needed);
+
+// Copy a queued future job by `job_id` into `*out` using the same caller
+// buffer contract as `sv2_ffi_client_group_channel_active_job()`.
+// Returns `SV2_FFI_ERR_CH_JOB_ID` if `job_id` is not in the future queue.
+//
+// # Safety
+// `ch` must be a live group channel, `out` must be writable, `buf` must
+// point at `cap` writable bytes (or be NULL when `cap` is 0), and `needed`
+// must be NULL or writable.
+int32_t sv2_ffi_client_group_channel_future_job(const struct Sv2FfiClientGroupChannel *ch,
+                                                uint32_t job_id,
+                                                struct Sv2FfiNewExtendedMiningJob *out,
+                                                uint8_t *buf,
+                                                uint32_t cap,
+                                                uint32_t *needed);
+
+// The number of queued future jobs on this group channel (>= 0), or
+// `SV2_FFI_ERR_INVALID` if `ch` is NULL.
+//
+// # Safety
+// `ch` must be a live group channel.
+int32_t sv2_ffi_client_group_channel_future_jobs_count(const struct Sv2FfiClientGroupChannel *ch);
 
 // Open a client standard channel from an OpenStandardMiningChannel.Success
 // reply.  Ignores `o->extranonce_size` and `o->no_version_rolling`.

@@ -1097,6 +1097,148 @@ static void test_client_standard_channel(void) {
 	sv2_ffi_extranonce_allocator_free(a);
 }
 
+static void test_client_group_channel(void) {
+	struct Sv2FfiClientGroupChannel *grp;
+	uint8_t path[64], tip[32] = {11}, job_buf[512], dummy[1];
+	uint32_t gid = 0, ids[4] = {0}, count = 99, needed = 99, expected_needed = 0;
+	Sv2FfiNewExtendedMiningJob mj, got;
+	Sv2FfiSetNewPrevHashMining snp;
+
+	memset(path, 0x7a, sizeof(path));
+
+	grp = sv2_ffi_client_group_channel_new(42);
+	CHECK(grp != NULL);
+	if (!grp) return;
+
+	// group id, NULL checks, empty state
+	CHECK_EQ(sv2_ffi_client_group_channel_id(NULL, &gid), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_id(grp, NULL), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_id(grp, &gid), SV2_FFI_OK);
+	CHECK_EQ(gid, 42);
+	CHECK_EQ(sv2_ffi_client_group_channel_full_extranonce_size(NULL), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_full_extranonce_size(grp), SV2_FFI_ERR_CH_EXTRANONCE_SIZE);
+	CHECK(!sv2_ffi_client_group_channel_has_channel_id(NULL, 10));
+	CHECK(!sv2_ffi_client_group_channel_has_channel_id(grp, 10));
+	CHECK_EQ(sv2_ffi_client_group_channel_channel_ids(grp, NULL, 0, &count), SV2_FFI_OK);
+	CHECK_EQ(count, 0);
+	CHECK_EQ(sv2_ffi_client_group_channel_channel_ids(grp, NULL, 2, &count), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(count, 0);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(NULL), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(grp), 0);
+
+	// add / remove members and enforce matching full_extranonce_size
+	CHECK_EQ(sv2_ffi_client_group_channel_add_channel_id(NULL, 10, 12), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_add_channel_id(grp, 10, 12), SV2_FFI_OK);
+	CHECK_EQ(sv2_ffi_client_group_channel_add_channel_id(grp, 11, 12), SV2_FFI_OK);
+	CHECK_EQ(sv2_ffi_client_group_channel_add_channel_id(grp, 12, 16), SV2_FFI_ERR_CH_EXTRANONCE_SIZE);
+	CHECK_EQ(sv2_ffi_client_group_channel_full_extranonce_size(grp), 12);
+	CHECK(sv2_ffi_client_group_channel_has_channel_id(grp, 10));
+	CHECK(sv2_ffi_client_group_channel_has_channel_id(grp, 11));
+	CHECK(!sv2_ffi_client_group_channel_has_channel_id(grp, 12));
+
+	// channel_ids query, short buffer, fitting buffer
+	CHECK_EQ(sv2_ffi_client_group_channel_channel_ids(grp, NULL, 0, &count), SV2_FFI_ERR_OVERFLOW);
+	CHECK_EQ(count, 2);
+	ids[0] = 0xdeadbeefu;
+	CHECK_EQ(sv2_ffi_client_group_channel_channel_ids(grp, ids, 1, &count), SV2_FFI_ERR_OVERFLOW);
+	CHECK_EQ(count, 2);
+	CHECK_EQ(ids[0], 0xdeadbeefu);
+	CHECK_EQ(sv2_ffi_client_group_channel_channel_ids(grp, ids, 4, &count), SV2_FFI_OK);
+	CHECK_EQ(count, 2);
+	CHECK((ids[0] == 10 && ids[1] == 11) || (ids[0] == 11 && ids[1] == 10));
+
+	CHECK_EQ(sv2_ffi_client_group_channel_remove_channel_id(NULL, 11), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_remove_channel_id(grp, 11), SV2_FFI_OK);
+	CHECK(!sv2_ffi_client_group_channel_has_channel_id(grp, 11));
+	CHECK_EQ(sv2_ffi_client_group_channel_channel_ids(grp, ids, 4, &count), SV2_FFI_OK);
+	CHECK_EQ(count, 1);
+	CHECK_EQ(ids[0], 10);
+
+	// before any job
+	CHECK_EQ(sv2_ffi_client_group_channel_active_job(grp, &got, job_buf, sizeof(job_buf), &needed),
+	         SV2_FFI_ERR_CH_JOB_ID);
+	CHECK_EQ(needed, 0);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job(grp, 5, &got, job_buf, sizeof(job_buf), &needed),
+	         SV2_FFI_ERR_CH_JOB_ID);
+	CHECK_EQ(needed, 0);
+
+	// future job queued, size query, short buffer, read back
+	memset(&mj, 0, sizeof(mj));
+	mj.channel_id = 42;
+	mj.job_id = 5;
+	mj.version = 0x20000000;
+	mj.version_rolling_allowed = true;
+	mj.merkle_path_count = 2;
+	mj.merkle_path = bytes(path, sizeof(path));
+	mj.coinbase_tx_prefix = bytes(cb_prefix, sizeof(cb_prefix));
+	mj.coinbase_tx_suffix = bytes(cb_suffix, sizeof(cb_suffix));
+	CHECK_EQ(sv2_ffi_client_group_channel_on_new_extended_mining_job(NULL, &mj), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_on_new_extended_mining_job(grp, NULL), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(sv2_ffi_client_group_channel_on_new_extended_mining_job(grp, &mj), SV2_FFI_OK);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(grp), 1);
+
+	expected_needed = (uint32_t)(sizeof(path) + sizeof(cb_prefix) + sizeof(cb_suffix));
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job(grp, 5, &got, NULL, 0, &needed), SV2_FFI_ERR_OVERFLOW);
+	CHECK_EQ(needed, expected_needed);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job(grp, 5, &got, NULL, 8, &needed), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(needed, 0);
+	memset(job_buf, 0xbb, sizeof(job_buf));
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job(grp, 5, &got, job_buf, expected_needed - 1, &needed),
+	         SV2_FFI_ERR_OVERFLOW);
+	CHECK_EQ(needed, expected_needed);
+	CHECK_EQ(job_buf[0], 0xbb);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job(grp, 5, &got, job_buf, sizeof(job_buf), &needed), SV2_FFI_OK);
+	CHECK_EQ(needed, expected_needed);
+	CHECK_EQ(got.channel_id, 42);
+	CHECK_EQ(got.job_id, 5);
+	CHECK(!got.has_ntime_start);
+	CHECK(bytes_eq(got.merkle_path, path, sizeof(path)));
+	CHECK(bytes_eq(got.coinbase_tx_prefix, cb_prefix, sizeof(cb_prefix)));
+	CHECK(bytes_eq(got.coinbase_tx_suffix, cb_suffix, sizeof(cb_suffix)));
+
+	// SetNewPrevHash miss leaves future job queued; hit activates with ntime_start and clears queue
+	memset(&snp, 0, sizeof(snp));
+	snp.channel_id = 42;
+	snp.job_id = 99;
+	memcpy(snp.prev_hash, tip, 32);
+	snp.ntime_start = 1700000200;
+	snp.nbits = 0x207fffff;
+	CHECK_EQ(sv2_ffi_client_group_channel_on_set_new_prev_hash(grp, &snp), SV2_FFI_ERR_CH_JOB_ID);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(grp), 1);
+	snp.job_id = 5;
+	CHECK_EQ(sv2_ffi_client_group_channel_on_set_new_prev_hash(grp, &snp), SV2_FFI_OK);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(grp), 0);
+
+	CHECK_EQ(sv2_ffi_client_group_channel_active_job(grp, &got, NULL, 0, &needed), SV2_FFI_ERR_OVERFLOW);
+	CHECK_EQ(needed, expected_needed);
+	CHECK_EQ(sv2_ffi_client_group_channel_active_job(grp, &got, job_buf, sizeof(job_buf), &needed), SV2_FFI_OK);
+	CHECK_EQ(needed, expected_needed);
+	CHECK_EQ(got.job_id, 5);
+	CHECK(got.has_ntime_start);
+	CHECK_EQ(got.ntime_start, 1700000200);
+	CHECK(bytes_eq(got.merkle_path, path, sizeof(path)));
+	CHECK(bytes_eq(got.coinbase_tx_prefix, cb_prefix, sizeof(cb_prefix)));
+	CHECK(bytes_eq(got.coinbase_tx_suffix, cb_suffix, sizeof(cb_suffix)));
+
+	// non-future job replaces active job directly, empty merkle_path stays non-NULL
+	mj.job_id = 6;
+	mj.has_ntime_start = true;
+	mj.ntime_start = 1700000210;
+	mj.merkle_path_count = 0;
+	mj.merkle_path = bytes(NULL, 0);
+	CHECK_EQ(sv2_ffi_client_group_channel_on_new_extended_mining_job(grp, &mj), SV2_FFI_OK);
+	CHECK_EQ(sv2_ffi_client_group_channel_active_job(grp, &got, job_buf, sizeof(job_buf), NULL), SV2_FFI_OK);
+	CHECK_EQ(got.job_id, 6);
+	CHECK(got.has_ntime_start);
+	CHECK_EQ(got.ntime_start, 1700000210);
+	CHECK_EQ(got.merkle_path_count, 0);
+	CHECK(got.merkle_path.data != NULL);
+	memcpy(dummy, got.merkle_path.data, got.merkle_path.len);
+
+	sv2_ffi_client_group_channel_free(grp);
+	sv2_ffi_client_group_channel_free(NULL);
+}
+
 int main(void) {
 	test_keys();
 	test_handshake();
@@ -1105,6 +1247,7 @@ int main(void) {
 	test_standard_channel();
 	test_client_extended_channel();
 	test_client_standard_channel();
+	test_client_group_channel();
 	if (failures) {
 		fprintf(stderr, "capi_test: %d check(s) failed\n", failures);
 		return 1;

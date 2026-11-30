@@ -1,10 +1,11 @@
-// A client's extended and standard channels driven by the input: targets,
-// SetExtranoncePrefix, jobs (future, active and group), SetNewPrevHash,
-// candidate shares, and upstream acknowledgements and rejections.  Whatever
-// the crate decides, no call may panic, every active_job view must have
-// non-NULL data pointers, consistent merkle path lengths and readable bytes,
-// and local validated/acknowledged/rejected share counters must match the
-// calls that succeeded.
+// A client's extended, standard and group channels driven by the input:
+// targets, SetExtranoncePrefix, group channel membership, jobs (future,
+// active and group), SetNewPrevHash, candidate shares, and upstream
+// acknowledgements and rejections.  Whatever the crate decides, no call
+// may panic, every active_job/future_job view must have non-NULL data
+// pointers, consistent merkle path lengths and readable bytes, and local
+// validated/acknowledged/rejected share counters must match the calls that
+// succeeded.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -72,7 +73,11 @@ fuzz_target!(|data: &[u8]| {
     let Some(flags) = inp.byte() else {
         return;
     };
-    let extended = flags & 1 == 1;
+    if flags % 3 == 2 {
+        unsafe { fuzz_group_channel(&mut inp) };
+        return;
+    }
+    let extended = flags % 3 == 1;
     let target = inp.target();
     let (good_prefix, good_suffix) = coinbase();
     let init_pfx_len = if extended {
@@ -343,6 +348,241 @@ fuzz_target!(|data: &[u8]| {
         sv2_ffi_client_standard_channel_free(std);
     }
 });
+
+unsafe fn fuzz_group_channel(inp: &mut Input) {
+    let gid = inp.u32().unwrap_or(1);
+    let grp = sv2_ffi_client_group_channel_new(gid);
+    assert!(!grp.is_null());
+    let mut got_gid = 0u32;
+    assert_eq!(
+        unsafe { sv2_ffi_client_group_channel_id(grp, &mut got_gid) },
+        SV2_FFI_OK
+    );
+    assert_eq!(got_gid, gid);
+
+    let (good_prefix, good_suffix) = coinbase();
+    let mut members = std::collections::HashSet::new();
+    let mut expected_en_size: Option<u32> = None;
+    let mut job_ids = Vec::new();
+
+    while let Some(op) = inp.byte() {
+        let r = match op % 6 {
+            0 => {
+                let cid = (inp.byte().unwrap_or(1) % 16) as u32;
+                let sz = (inp.byte().unwrap_or(12) % 33) as u32;
+                let r = unsafe { sv2_ffi_client_group_channel_add_channel_id(grp, cid, sz) };
+                match expected_en_size {
+                    None => {
+                        assert_eq!(r, SV2_FFI_OK);
+                        expected_en_size = Some(sz);
+                        members.insert(cid);
+                    }
+                    Some(exp) if exp == sz => {
+                        assert_eq!(r, SV2_FFI_OK);
+                        members.insert(cid);
+                    }
+                    Some(_) => assert_eq!(r, SV2_FFI_ERR_CH_EXTRANONCE_SIZE),
+                }
+                assert_eq!(
+                    unsafe { sv2_ffi_client_group_channel_full_extranonce_size(grp) },
+                    expected_en_size.unwrap() as i32
+                );
+                r
+            }
+            1 => {
+                let cid = (inp.byte().unwrap_or(1) % 16) as u32;
+                let r = unsafe { sv2_ffi_client_group_channel_remove_channel_id(grp, cid) };
+                assert_eq!(r, SV2_FFI_OK);
+                members.remove(&cid);
+                assert!(!unsafe { sv2_ffi_client_group_channel_has_channel_id(grp, cid) });
+                r
+            }
+            2 => {
+                let mut needed = 0u32;
+                let q = unsafe { sv2_ffi_client_group_channel_channel_ids(grp, core::ptr::null_mut(), 0, &mut needed) };
+                assert_eq!(needed as usize, members.len());
+                if members.is_empty() {
+                    assert_eq!(q, SV2_FFI_OK);
+                    q
+                } else {
+                    assert_eq!(q, SV2_FFI_ERR_OVERFLOW);
+                    let mut buf = vec![0u32; needed as usize];
+                    let mut short_needed = 0u32;
+                    assert_eq!(
+                        unsafe {
+                            sv2_ffi_client_group_channel_channel_ids(
+                                grp,
+                                buf.as_mut_ptr(),
+                                needed - 1,
+                                &mut short_needed,
+                            )
+                        },
+                        SV2_FFI_ERR_OVERFLOW
+                    );
+                    assert_eq!(short_needed, needed);
+                    let mut written = 0u32;
+                    let r = unsafe {
+                        sv2_ffi_client_group_channel_channel_ids(grp, buf.as_mut_ptr(), needed, &mut written)
+                    };
+                    assert_eq!(r, SV2_FFI_OK);
+                    assert_eq!(written, needed);
+                    for id in buf {
+                        assert!(members.contains(&id));
+                        assert!(unsafe { sv2_ffi_client_group_channel_has_channel_id(grp, id) });
+                    }
+                    r
+                }
+            }
+            3 => {
+                let kind = inp.byte().unwrap_or(0);
+                let id = inp.u32().unwrap_or(1);
+                let (prefix, suffix) = if kind & 0x0f == 0 {
+                    (inp.bytes(24).to_vec(), inp.bytes(16).to_vec())
+                } else {
+                    (good_prefix.clone(), good_suffix.clone())
+                };
+                let count = (kind >> 5) & 3;
+                let path = inp.bytes(count as usize * 32).to_vec();
+                let job = Sv2FfiNewExtendedMiningJob {
+                    channel_id: gid,
+                    job_id: id,
+                    has_ntime_start: kind & 0x10 != 0,
+                    ntime_start: inp.u32().unwrap_or(1_700_000_000),
+                    version: inp.u32().unwrap_or(0x2000_0000),
+                    version_rolling_allowed: kind & 0x08 == 0,
+                    merkle_path_count: (path.len() / 32) as u8,
+                    merkle_path: Sv2FfiBytes {
+                        data: path.as_ptr(),
+                        len: path.len() as u32,
+                    },
+                    coinbase_tx_prefix: Sv2FfiBytes {
+                        data: prefix.as_ptr(),
+                        len: prefix.len() as u32,
+                    },
+                    coinbase_tx_suffix: Sv2FfiBytes {
+                        data: suffix.as_ptr(),
+                        len: suffix.len() as u32,
+                    },
+                };
+                let r = unsafe { sv2_ffi_client_group_channel_on_new_extended_mining_job(grp, &job) };
+                if r == SV2_FFI_OK {
+                    job_ids.push(id);
+                }
+                assert!(unsafe { sv2_ffi_client_group_channel_future_jobs_count(grp) } >= 0);
+                r
+            }
+            4 => {
+                let id = pick(inp, &job_ids);
+                let snp = Sv2FfiSetNewPrevHashMining {
+                    channel_id: gid,
+                    job_id: id,
+                    prev_hash: inp.arr32(),
+                    ntime_start: inp.u32().unwrap_or(1_700_000_000),
+                    nbits: inp.u32().unwrap_or(0x1d00ffff),
+                };
+                unsafe { sv2_ffi_client_group_channel_on_set_new_prev_hash(grp, &snp) }
+            }
+            _ => {
+                let query_future = inp.byte().unwrap_or(0) & 1 == 1;
+                let id = pick(inp, &job_ids);
+                let mut job: Sv2FfiNewExtendedMiningJob = unsafe { core::mem::zeroed() };
+                let mut needed = 0u32;
+                let q = unsafe {
+                    if query_future {
+                        sv2_ffi_client_group_channel_future_job(
+                            grp,
+                            id,
+                            &mut job,
+                            core::ptr::null_mut(),
+                            0,
+                            &mut needed,
+                        )
+                    } else {
+                        sv2_ffi_client_group_channel_active_job(grp, &mut job, core::ptr::null_mut(), 0, &mut needed)
+                    }
+                };
+                if q == SV2_FFI_ERR_OVERFLOW {
+                    let mut buf = vec![0u8; needed as usize];
+                    if needed > 0 {
+                        let mut short_needed = 0u32;
+                        let sr = unsafe {
+                            if query_future {
+                                sv2_ffi_client_group_channel_future_job(
+                                    grp,
+                                    id,
+                                    &mut job,
+                                    buf.as_mut_ptr(),
+                                    needed - 1,
+                                    &mut short_needed,
+                                )
+                            } else {
+                                sv2_ffi_client_group_channel_active_job(
+                                    grp,
+                                    &mut job,
+                                    buf.as_mut_ptr(),
+                                    needed - 1,
+                                    &mut short_needed,
+                                )
+                            }
+                        };
+                        assert_eq!(sr, SV2_FFI_ERR_OVERFLOW);
+                        assert_eq!(short_needed, needed);
+                    }
+                    let mut written = 0u32;
+                    let r = unsafe {
+                        if query_future {
+                            sv2_ffi_client_group_channel_future_job(
+                                grp,
+                                id,
+                                &mut job,
+                                buf.as_mut_ptr(),
+                                needed,
+                                &mut written,
+                            )
+                        } else {
+                            sv2_ffi_client_group_channel_active_job(
+                                grp,
+                                &mut job,
+                                buf.as_mut_ptr(),
+                                needed,
+                                &mut written,
+                            )
+                        }
+                    };
+                    assert_eq!(r, SV2_FFI_OK);
+                    assert_eq!(written, needed);
+                    unsafe { check_group_job_views(&job, written) };
+                    r
+                } else {
+                    if q == SV2_FFI_OK {
+                        unsafe { check_group_job_views(&job, needed) };
+                    }
+                    q
+                }
+            }
+        };
+        assert_ne!(r, SV2_FFI_ERR_INTERNAL, "group op {}", op % 6);
+    }
+    unsafe { sv2_ffi_client_group_channel_free(grp) };
+}
+
+unsafe fn check_group_job_views(job: &Sv2FfiNewExtendedMiningJob, total: u32) {
+    assert_eq!(job.merkle_path.len, job.merkle_path_count as u32 * 32);
+    let views = [job.merkle_path, job.coinbase_tx_prefix, job.coinbase_tx_suffix];
+    let mut sum = 0u32;
+    let mut acc = 0u8;
+    for v in views {
+        assert!(!v.data.is_null());
+        sum = sum.checked_add(v.len).unwrap();
+        // Read every byte so AddressSanitizer verifies the full range.
+        let bytes = unsafe { core::slice::from_raw_parts(v.data, v.len as usize) };
+        for &b in bytes {
+            acc = acc.wrapping_add(b);
+        }
+    }
+    assert_eq!(sum, total);
+    core::hint::black_box(acc);
+}
 
 unsafe fn check_extended_job_views(aj: &Sv2FfiClientExtendedJob, total: u32) {
     assert_eq!(aj.merkle_path.len, aj.merkle_path_count as u32 * 32);

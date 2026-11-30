@@ -1,8 +1,8 @@
-//! The client channels (`channels_sv2::client`), and what the extended and
-//! the standard one share: the records for opening a channel, reading its
-//! chain tip and share accounting, converting incoming mining messages to
-//! the crate's owned structs, and folding a client share verdict into a
-//! status.
+//! The client channels (`channels_sv2::client`), and what the extended,
+//! standard and group channels share: the records for opening a channel,
+//! reading its chain tip and share accounting, converting incoming mining
+//! messages to the crate's owned structs, and folding a client share
+//! verdict into a status.
 
 use binary_sv2::{B064KOwned, Seq0255Owned, Sv2OptionOwned, U256Owned};
 use bitcoin::hashes::Hash as _;
@@ -27,9 +27,11 @@ use crate::messages::{Sv2FfiNewExtendedMiningJob, Sv2FfiNewMiningJob, Sv2FfiSetN
 use crate::SV2_FFI_ERR_INVALID;
 
 mod extended;
+mod group;
 mod standard;
 
 pub use extended::*;
+pub use group::*;
 pub use standard::*;
 
 /// Parameters for opening a client mining channel from an

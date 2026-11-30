@@ -67,6 +67,7 @@ const _: () = {
     send::<Sv2FfiStandardChannel>();
     send::<Sv2FfiClientExtendedChannel>();
     send::<Sv2FfiClientStandardChannel>();
+    send::<Sv2FfiClientGroupChannel>();
 };
 
 /// Success
