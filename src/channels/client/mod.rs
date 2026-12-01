@@ -24,7 +24,7 @@ use crate::channels::{
 };
 use crate::ffi::{input, obj, Sv2FfiBytes};
 use crate::messages::{Sv2FfiNewExtendedMiningJob, Sv2FfiNewMiningJob, Sv2FfiSetNewPrevHashMining};
-use crate::SV2_FFI_ERR_INVALID;
+use crate::{SV2_FFI_ERR_INVALID, SV2_FFI_ERR_OVERFLOW};
 
 mod extended;
 mod group;
@@ -163,6 +163,53 @@ pub(crate) unsafe fn wire_prefix_bytes(b: &Sv2FfiBytes) -> Result<ExtranoncePref
     // SAFETY: forwarded to the caller
     let raw = unsafe { b.as_slice()? };
     ExtranoncePrefix::from_wire(raw.to_vec()).map_err(|_| SV2_FFI_ERR_CH_EXTRANONCE_SIZE)
+}
+
+/// Lay a job's variable length fields out back to back in the caller buffer
+/// `buf`: the merkle path hashes first, then each of `parts` in order.  The
+/// total goes to `needed` (when given) before the capacity check, and
+/// nothing is written when `buf` is too short (`SV2_FFI_ERR_OVERFLOW`).
+/// Returns the merkle path view and one view per part, all into `buf` and
+/// never NULL.
+pub(crate) fn lay_out_job<const N: usize>(
+    merkle_path: &[U256Owned],
+    parts: [&[u8]; N],
+    buf: &mut [u8],
+    needed: Option<&mut u32>,
+) -> Result<(Sv2FfiBytes, [Sv2FfiBytes; N]), i32> {
+    let merkle_len = merkle_path.len().checked_mul(32).ok_or(SV2_FFI_ERR_OVERFLOW)?;
+    let mut total = merkle_len;
+    for part in &parts {
+        total = total.checked_add(part.len()).ok_or(SV2_FFI_ERR_OVERFLOW)?;
+    }
+    let total_u32 = u32::try_from(total).map_err(|_| SV2_FFI_ERR_OVERFLOW)?;
+    if let Some(n) = needed {
+        *n = total_u32;
+    }
+    if total > buf.len() {
+        return Err(SV2_FFI_ERR_OVERFLOW);
+    }
+
+    let mut off = 0usize;
+    for h in merkle_path {
+        buf[off..off + 32].copy_from_slice(h.as_bytes());
+        off += 32;
+    }
+    let mut starts = [0usize; N];
+    for (start, part) in starts.iter_mut().zip(&parts) {
+        *start = off;
+        buf[off..off + part.len()].copy_from_slice(part);
+        off += part.len();
+    }
+
+    // Reborrow immutably once all writes to `buf` are done so every returned
+    // pointer shares one read-only borrow of the caller buffer.
+    let ro: &[u8] = buf;
+    let mut views = [Sv2FfiBytes::EMPTY; N];
+    for ((view, start), part) in views.iter_mut().zip(starts).zip(&parts) {
+        *view = Sv2FfiBytes::from_slice(&ro[start..start + part.len()]);
+    }
+    Ok((Sv2FfiBytes::from_slice(&ro[..merkle_len]), views))
 }
 
 pub(crate) fn from_chain_tip(tip: &ChainTip) -> Sv2FfiChainTip {

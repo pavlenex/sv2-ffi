@@ -18,8 +18,9 @@
 //!   out with by the subprotocol crates.
 //! - `keys`: the authority key and its base58 text form.
 //! - `channels`: server-side and client-side mining channels through
-//!   `channels_sv2`: an extranonce allocator, and extended and standard
-//!   channels that keep jobs, validate shares and maintain share accounting.
+//!   `channels_sv2`: an extranonce allocator, extended and standard channels
+//!   that keep jobs, validate shares and maintain share accounting, and the
+//!   client group channel, which keeps its members and the jobs they share.
 //!
 //! Memory rules, which hold for every function here:
 //!

@@ -1101,6 +1101,18 @@ mod tests {
                 SV2_FFI_OK
             );
             assert_eq!(sv2_ffi_client_group_channel_future_jobs_count(grp), 1);
+            let mut job_ids = [0u32; 2];
+            let mut job_count = 0u32;
+            assert_eq!(
+                sv2_ffi_client_group_channel_future_job_ids(grp, null_mut(), 0, &mut job_count),
+                SV2_FFI_ERR_OVERFLOW
+            );
+            assert_eq!(job_count, 1);
+            assert_eq!(
+                sv2_ffi_client_group_channel_future_job_ids(grp, job_ids.as_mut_ptr(), 2, &mut job_count),
+                SV2_FFI_OK
+            );
+            assert_eq!((job_count, job_ids[0]), (1, future.job_id));
 
             let mut out_job = core::mem::zeroed::<crate::messages::Sv2FfiNewExtendedMiningJob>();
             let mut needed = 0u32;

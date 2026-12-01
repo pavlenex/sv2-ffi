@@ -1125,6 +1125,11 @@ static void test_client_group_channel(void) {
 	CHECK_EQ(count, 0);
 	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(NULL), SV2_FFI_ERR_INVALID);
 	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(grp), 0);
+	count = 99;
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(NULL, ids, 4, &count), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(count, 0);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, NULL, 0, &count), SV2_FFI_OK);
+	CHECK_EQ(count, 0);
 
 	// add / remove members and enforce matching full_extranonce_size
 	CHECK_EQ(sv2_ffi_client_group_channel_add_channel_id(NULL, 10, 12), SV2_FFI_ERR_INVALID);
@@ -1177,6 +1182,18 @@ static void test_client_group_channel(void) {
 	CHECK_EQ(sv2_ffi_client_group_channel_on_new_extended_mining_job(grp, &mj), SV2_FFI_OK);
 	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(grp), 1);
 
+	// future job ids: count query, NULL with a capacity, fitting buffer
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, NULL, 0, &count), SV2_FFI_ERR_OVERFLOW);
+	CHECK_EQ(count, 1);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, NULL, 2, &count), SV2_FFI_ERR_INVALID);
+	CHECK_EQ(count, 0);
+	memset(ids, 0xff, sizeof(ids));
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, ids, 4, &count), SV2_FFI_OK);
+	CHECK_EQ(count, 1);
+	CHECK_EQ(ids[0], 5);
+	CHECK_EQ(ids[1], 0xffffffff);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, ids, 1, NULL), SV2_FFI_OK);
+
 	expected_needed = (uint32_t)(sizeof(path) + sizeof(cb_prefix) + sizeof(cb_suffix));
 	CHECK_EQ(sv2_ffi_client_group_channel_future_job(grp, 5, &got, NULL, 0, &needed), SV2_FFI_ERR_OVERFLOW);
 	CHECK_EQ(needed, expected_needed);
@@ -1208,6 +1225,8 @@ static void test_client_group_channel(void) {
 	snp.job_id = 5;
 	CHECK_EQ(sv2_ffi_client_group_channel_on_set_new_prev_hash(grp, &snp), SV2_FFI_OK);
 	CHECK_EQ(sv2_ffi_client_group_channel_future_jobs_count(grp), 0);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, ids, 4, &count), SV2_FFI_OK);
+	CHECK_EQ(count, 0);
 
 	CHECK_EQ(sv2_ffi_client_group_channel_active_job(grp, &got, NULL, 0, &needed), SV2_FFI_ERR_OVERFLOW);
 	CHECK_EQ(needed, expected_needed);
@@ -1234,6 +1253,23 @@ static void test_client_group_channel(void) {
 	CHECK_EQ(got.merkle_path_count, 0);
 	CHECK(got.merkle_path.data != NULL);
 	memcpy(dummy, got.merkle_path.data, got.merkle_path.len);
+
+	// two future jobs: a short buffer is left untouched, a fitting one gets both ids
+	mj.has_ntime_start = false;
+	mj.job_id = 7;
+	CHECK_EQ(sv2_ffi_client_group_channel_on_new_extended_mining_job(grp, &mj), SV2_FFI_OK);
+	mj.job_id = 8;
+	CHECK_EQ(sv2_ffi_client_group_channel_on_new_extended_mining_job(grp, &mj), SV2_FFI_OK);
+	memset(ids, 0xff, sizeof(ids));
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, ids, 1, &count), SV2_FFI_ERR_OVERFLOW);
+	CHECK_EQ(count, 2);
+	CHECK_EQ(ids[0], 0xffffffff);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job_ids(grp, ids, 2, &count), SV2_FFI_OK);
+	CHECK_EQ(count, 2);
+	CHECK((ids[0] == 7 && ids[1] == 8) || (ids[0] == 8 && ids[1] == 7));
+	CHECK_EQ(ids[2], 0xffffffff);
+	CHECK_EQ(sv2_ffi_client_group_channel_future_job(grp, ids[0], &got, job_buf, sizeof(job_buf), NULL), SV2_FFI_OK);
+	CHECK_EQ(got.job_id, ids[0]);
 
 	sv2_ffi_client_group_channel_free(grp);
 	sv2_ffi_client_group_channel_free(NULL);

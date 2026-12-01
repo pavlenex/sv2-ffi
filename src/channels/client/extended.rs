@@ -7,16 +7,16 @@ use channels_sv2::client::extended::ExtendedChannel;
 use mining_sv2::SubmitSharesExtendedOwned;
 
 use crate::channels::client::{
-    client_accounting, client_share_status, error_code_str, from_chain_tip, new_extended_job, set_new_prev_hash,
-    wire_prefix, wire_prefix_bytes, Sv2FfiChainTip, Sv2FfiClientChannelOpen, Sv2FfiClientExtendedJob,
-    Sv2FfiClientShareAccounting,
+    client_accounting, client_share_status, error_code_str, from_chain_tip, lay_out_job, new_extended_job,
+    set_new_prev_hash, wire_prefix, wire_prefix_bytes, Sv2FfiChainTip, Sv2FfiClientChannelOpen,
+    Sv2FfiClientExtendedJob, Sv2FfiClientShareAccounting,
 };
 use crate::channels::server::{hash_out, le_target, user_identity};
 use crate::channels::{
     SV2_FFI_ERR_CH_CHAIN_TIP, SV2_FFI_ERR_CH_COINBASE, SV2_FFI_ERR_CH_EXTRANONCE_SIZE, SV2_FFI_ERR_CH_JOB_ID,
     SV2_FFI_ERR_CH_NTIME_START, SV2_FFI_ERR_CH_OTHER, SV2_FFI_ERR_CH_TARGET, SV2_FFI_ERR_SHARE_EXTRANONCE_SIZE,
 };
-use crate::ffi::{guard, obj, obj_mut, output, ret, Sv2FfiBytes};
+use crate::ffi::{guard, obj, obj_mut, output, ret};
 use crate::messages::{Sv2FfiNewExtendedMiningJob, Sv2FfiSetNewPrevHashMining, Sv2FfiSubmitSharesExtended};
 use crate::{SV2_FFI_ERR_INTERNAL, SV2_FFI_ERR_INVALID, SV2_FFI_ERR_OVERFLOW, SV2_FFI_OK};
 
@@ -332,51 +332,26 @@ pub unsafe extern "C" fn sv2_ffi_client_extended_channel_active_job(
                 .ok_or(SV2_FFI_ERR_CH_OTHER)?;
 
             let hashes = job.job_message.merkle_path.as_slice();
-            let merkle_len = hashes.len().checked_mul(32).ok_or(SV2_FFI_ERR_OVERFLOW)?;
-            let prefix = job.job_message.coinbase_tx_prefix.as_bytes();
-            let suffix = job.job_message.coinbase_tx_suffix.as_bytes();
-            let extranonce = job.extranonce_prefix.as_slice();
-
-            let total = merkle_len
-                .checked_add(prefix.len())
-                .and_then(|n| n.checked_add(suffix.len()))
-                .and_then(|n| n.checked_add(extranonce.len()))
-                .ok_or(SV2_FFI_ERR_OVERFLOW)?;
-            let total_u32 = u32::try_from(total).map_err(|_| SV2_FFI_ERR_OVERFLOW)?;
-            if let Some(n) = needed_out {
-                *n = total_u32;
-            }
-            if total > buf.len() {
-                return Err(SV2_FFI_ERR_OVERFLOW);
-            }
-
-            let mut off = 0usize;
-            for h in hashes {
-                buf[off..off + 32].copy_from_slice(h.as_bytes());
-                off += 32;
-            }
-            let prefix_off = off;
-            buf[off..off + prefix.len()].copy_from_slice(prefix);
-            off += prefix.len();
-            let suffix_off = off;
-            buf[off..off + suffix.len()].copy_from_slice(suffix);
-            off += suffix.len();
-            let extranonce_off = off;
-            buf[off..off + extranonce.len()].copy_from_slice(extranonce);
-
-            // Reborrow immutably once all writes to `buf` are done so every
-            // returned pointer shares one read-only borrow of the caller buffer.
-            let ro: &[u8] = buf;
+            let (merkle_path, [coinbase_tx_prefix, coinbase_tx_suffix, extranonce_prefix]) = lay_out_job(
+                hashes,
+                [
+                    job.job_message.coinbase_tx_prefix.as_bytes(),
+                    job.job_message.coinbase_tx_suffix.as_bytes(),
+                    job.extranonce_prefix.as_slice(),
+                ],
+                buf,
+                needed_out,
+            )?;
             *out = Sv2FfiClientExtendedJob {
                 job_id: job.job_message.job_id,
                 ntime_start,
                 version: job.job_message.version,
                 version_rolling_allowed: job.job_message.version_rolling_allowed,
                 merkle_path_count: hashes.len() as u8,
-                merkle_path: Sv2FfiBytes::from_slice(&ro[..merkle_len]),
-                coinbase_tx_prefix: Sv2FfiBytes::from_slice(&ro[prefix_off..prefix_off + prefix.len()]),
-                coinbase_tx_suffix: Sv2FfiBytes::from_slice(&ro[suffix_off..suffix_off + suffix.len()]),
-                extranonce_prefix: Sv2FfiBytes::from_slice(&ro[extranonce_off..extranonce_off + extranonce.len()]),
+                merkle_path,
+                coinbase_tx_prefix,
+                coinbase_tx_suffix,
+                extranonce_prefix,
                 target: job.target.to_le_bytes(),
             };
             Ok(SV2_FFI_OK)

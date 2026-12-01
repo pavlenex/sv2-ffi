@@ -9,9 +9,9 @@ use channels_sv2::client::error::GroupChannelError;
 use channels_sv2::client::group::GroupChannel;
 use mining_sv2::NewExtendedMiningJobOwned;
 
-use crate::channels::client::{new_extended_job, set_new_prev_hash};
+use crate::channels::client::{lay_out_job, new_extended_job, set_new_prev_hash};
 use crate::channels::{SV2_FFI_ERR_CH_EXTRANONCE_SIZE, SV2_FFI_ERR_CH_JOB_ID};
-use crate::ffi::{guard, obj, obj_mut, output, ret, Sv2FfiBytes};
+use crate::ffi::{guard, obj, obj_mut, output, ret};
 use crate::messages::{Sv2FfiNewExtendedMiningJob, Sv2FfiSetNewPrevHashMining};
 use crate::{SV2_FFI_ERR_INTERNAL, SV2_FFI_ERR_INVALID, SV2_FFI_ERR_OVERFLOW, SV2_FFI_OK};
 
@@ -38,37 +38,13 @@ fn copy_group_job(
     needed_out: Option<&mut u32>,
 ) -> Result<i32, i32> {
     let hashes = job.merkle_path.as_slice();
-    let merkle_len = hashes.len().checked_mul(32).ok_or(SV2_FFI_ERR_OVERFLOW)?;
-    let prefix = job.coinbase_tx_prefix.as_bytes();
-    let suffix = job.coinbase_tx_suffix.as_bytes();
-
-    let total = merkle_len
-        .checked_add(prefix.len())
-        .and_then(|n| n.checked_add(suffix.len()))
-        .ok_or(SV2_FFI_ERR_OVERFLOW)?;
-    let total_u32 = u32::try_from(total).map_err(|_| SV2_FFI_ERR_OVERFLOW)?;
-    if let Some(n) = needed_out {
-        *n = total_u32;
-    }
-    if total > buf.len() {
-        return Err(SV2_FFI_ERR_OVERFLOW);
-    }
-
-    let mut off = 0usize;
-    for h in hashes {
-        buf[off..off + 32].copy_from_slice(h.as_bytes());
-        off += 32;
-    }
-    let prefix_off = off;
-    buf[off..off + prefix.len()].copy_from_slice(prefix);
-    off += prefix.len();
-    let suffix_off = off;
-    buf[off..off + suffix.len()].copy_from_slice(suffix);
-
+    let (merkle_path, [coinbase_tx_prefix, coinbase_tx_suffix]) = lay_out_job(
+        hashes,
+        [job.coinbase_tx_prefix.as_bytes(), job.coinbase_tx_suffix.as_bytes()],
+        buf,
+        needed_out,
+    )?;
     let ntime = job.ntime_start.as_ref().copied();
-    // Reborrow immutably once all writes to `buf` are done so every returned
-    // pointer shares one read-only borrow of the caller buffer.
-    let ro: &[u8] = buf;
     *out = Sv2FfiNewExtendedMiningJob {
         channel_id: job.channel_id,
         job_id: job.job_id,
@@ -77,10 +53,45 @@ fn copy_group_job(
         version: job.version,
         version_rolling_allowed: job.version_rolling_allowed,
         merkle_path_count: hashes.len() as u8,
-        merkle_path: Sv2FfiBytes::from_slice(&ro[..merkle_len]),
-        coinbase_tx_prefix: Sv2FfiBytes::from_slice(&ro[prefix_off..prefix_off + prefix.len()]),
-        coinbase_tx_suffix: Sv2FfiBytes::from_slice(&ro[suffix_off..suffix_off + suffix.len()]),
+        merkle_path,
+        coinbase_tx_prefix,
+        coinbase_tx_suffix,
     };
+    Ok(SV2_FFI_OK)
+}
+
+/// Copy `count` IDs into `out` (capacity `cap` elements), with the count in
+/// `needed` (when given) before the capacity check and nothing written when
+/// `out` is too short (`SV2_FFI_ERR_OVERFLOW`).
+///
+/// # Safety
+/// `out` must point at `cap` writable `u32` values (or be NULL when `cap` is
+/// 0).
+unsafe fn copy_ids<'a>(
+    ids: impl Iterator<Item = &'a u32>,
+    count: usize,
+    out: *mut u32,
+    cap: u32,
+    needed: Option<&mut u32>,
+) -> Result<i32, i32> {
+    if cap > 0 && out.is_null() {
+        return Err(SV2_FFI_ERR_INVALID);
+    }
+    let count_u32 = u32::try_from(count).map_err(|_| SV2_FFI_ERR_OVERFLOW)?;
+    if let Some(n) = needed {
+        *n = count_u32;
+    }
+    if count > cap as usize {
+        return Err(SV2_FFI_ERR_OVERFLOW);
+    }
+    if count > 0 {
+        // SAFETY: `out` is non-null (since `cap >= count > 0`) and the caller
+        // vouches for `cap` writable `u32` elements.
+        let dst = unsafe { core::slice::from_raw_parts_mut(out, count) };
+        for (slot, &id) in dst.iter_mut().zip(ids) {
+            *slot = id;
+        }
+    }
     Ok(SV2_FFI_OK)
 }
 
@@ -213,26 +224,16 @@ pub unsafe extern "C" fn sv2_ffi_client_group_channel_channel_ids(
             }
             // SAFETY: forwarded to the caller
             let ch = unsafe { obj(ch)? };
-            if cap > 0 && out.is_null() {
-                return Err(SV2_FFI_ERR_INVALID);
+            // SAFETY: forwarded to the caller
+            unsafe {
+                copy_ids(
+                    ch.inner.get_channel_ids(),
+                    ch.inner.get_channel_ids_count(),
+                    out,
+                    cap,
+                    needed_out,
+                )
             }
-            let count = ch.inner.get_channel_ids_count();
-            let count_u32 = u32::try_from(count).map_err(|_| SV2_FFI_ERR_OVERFLOW)?;
-            if let Some(n) = needed_out {
-                *n = count_u32;
-            }
-            if count > cap as usize {
-                return Err(SV2_FFI_ERR_OVERFLOW);
-            }
-            if count > 0 {
-                // SAFETY: `out` is non-null (since `cap >= count > 0`) and
-                // caller vouches for `cap` writable `u32` elements.
-                let dst = unsafe { core::slice::from_raw_parts_mut(out, count) };
-                for (slot, &id) in dst.iter_mut().zip(ch.inner.get_channel_ids()) {
-                    *slot = id;
-                }
-            }
-            Ok(SV2_FFI_OK)
         })())
     })
 }
@@ -345,7 +346,8 @@ pub unsafe extern "C" fn sv2_ffi_client_group_channel_active_job(
 
 /// Copy a queued future job by `job_id` into `*out` using the same caller
 /// buffer contract as `sv2_ffi_client_group_channel_active_job()`.
-/// Returns `SV2_FFI_ERR_CH_JOB_ID` if `job_id` is not in the future queue.
+/// Returns `SV2_FFI_ERR_CH_JOB_ID` if `job_id` is not in the future queue;
+/// `sv2_ffi_client_group_channel_future_job_ids()` lists the queued IDs.
 ///
 /// # Safety
 /// `ch` must be a live group channel, `out` must be writable, `buf` must
@@ -387,6 +389,51 @@ pub unsafe extern "C" fn sv2_ffi_client_group_channel_future_jobs_count(ch: *con
             // SAFETY: forwarded to the caller
             let ch = unsafe { obj(ch)? };
             i32::try_from(ch.inner.get_future_jobs_count()).map_err(|_| SV2_FFI_ERR_OVERFLOW)
+        })())
+    })
+}
+
+/// Copy the `job_id`s of the group's queued future jobs (in unspecified
+/// order) into `out` (capacity `cap` elements), so that each can be read
+/// with `sv2_ffi_client_group_channel_future_job()`, for instance to hand
+/// the queued jobs to a newly added member channel.
+///
+/// When `cap` is smaller than the number of queued future jobs, sets
+/// `*needed` (if non-NULL) to the required count and returns
+/// `SV2_FFI_ERR_OVERFLOW` without writing `out`; pass `NULL, 0, &needed` to
+/// query the count.  On `SV2_FFI_OK`, `*needed` (if non-NULL) receives the
+/// count written.
+///
+/// # Safety
+/// `ch` must be a live group channel, `out` must point at `cap` writable
+/// `uint32_t` values (or be NULL when `cap` is 0), and `needed` must be
+/// NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn sv2_ffi_client_group_channel_future_job_ids(
+    ch: *const Sv2FfiClientGroupChannel,
+    out: *mut u32,
+    cap: u32,
+    needed: *mut u32,
+) -> i32 {
+    guard(SV2_FFI_ERR_INTERNAL, || {
+        ret((|| {
+            // SAFETY: forwarded to the caller
+            let mut needed_out = unsafe { needed.as_mut() };
+            if let Some(n) = needed_out.as_mut() {
+                **n = 0;
+            }
+            // SAFETY: forwarded to the caller
+            let ch = unsafe { obj(ch)? };
+            // SAFETY: forwarded to the caller
+            unsafe {
+                copy_ids(
+                    ch.inner.get_future_jobs().map(|(id, _)| id),
+                    ch.inner.get_future_jobs_count(),
+                    out,
+                    cap,
+                    needed_out,
+                )
+            }
         })())
     })
 }

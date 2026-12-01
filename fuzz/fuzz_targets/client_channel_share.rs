@@ -468,7 +468,60 @@ unsafe fn fuzz_group_channel(inp: &mut Input) {
                 if r == SV2_FFI_OK {
                     job_ids.push(id);
                 }
-                assert!(unsafe { sv2_ffi_client_group_channel_future_jobs_count(grp) } >= 0);
+                let queued = unsafe { sv2_ffi_client_group_channel_future_jobs_count(grp) };
+                assert!(queued >= 0);
+                let mut needed = 0u32;
+                let q =
+                    unsafe { sv2_ffi_client_group_channel_future_job_ids(grp, core::ptr::null_mut(), 0, &mut needed) };
+                assert_eq!(needed, queued as u32);
+                assert_eq!(q, if queued == 0 { SV2_FFI_OK } else { SV2_FFI_ERR_OVERFLOW });
+                if queued > 0 {
+                    let mut queued_ids = vec![u32::MAX; needed as usize];
+                    let mut short_needed = 0u32;
+                    assert_eq!(
+                        unsafe {
+                            sv2_ffi_client_group_channel_future_job_ids(
+                                grp,
+                                queued_ids.as_mut_ptr(),
+                                needed - 1,
+                                &mut short_needed,
+                            )
+                        },
+                        SV2_FFI_ERR_OVERFLOW
+                    );
+                    assert_eq!(short_needed, needed);
+                    let mut written = 0u32;
+                    assert_eq!(
+                        unsafe {
+                            sv2_ffi_client_group_channel_future_job_ids(
+                                grp,
+                                queued_ids.as_mut_ptr(),
+                                needed,
+                                &mut written,
+                            )
+                        },
+                        SV2_FFI_OK
+                    );
+                    assert_eq!(written, needed);
+                    // every listed id is a job the queue hands out
+                    for queued_id in queued_ids {
+                        let mut out: Sv2FfiNewExtendedMiningJob = unsafe { core::mem::zeroed() };
+                        let mut size = 0u32;
+                        assert_eq!(
+                            unsafe {
+                                sv2_ffi_client_group_channel_future_job(
+                                    grp,
+                                    queued_id,
+                                    &mut out,
+                                    core::ptr::null_mut(),
+                                    0,
+                                    &mut size,
+                                )
+                            },
+                            if size == 0 { SV2_FFI_OK } else { SV2_FFI_ERR_OVERFLOW }
+                        );
+                    }
+                }
                 r
             }
             4 => {

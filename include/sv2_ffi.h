@@ -1016,7 +1016,8 @@ int32_t sv2_ffi_client_group_channel_active_job(const struct Sv2FfiClientGroupCh
 
 // Copy a queued future job by `job_id` into `*out` using the same caller
 // buffer contract as `sv2_ffi_client_group_channel_active_job()`.
-// Returns `SV2_FFI_ERR_CH_JOB_ID` if `job_id` is not in the future queue.
+// Returns `SV2_FFI_ERR_CH_JOB_ID` if `job_id` is not in the future queue;
+// `sv2_ffi_client_group_channel_future_job_ids()` lists the queued IDs.
 //
 // # Safety
 // `ch` must be a live group channel, `out` must be writable, `buf` must
@@ -1035,6 +1036,26 @@ int32_t sv2_ffi_client_group_channel_future_job(const struct Sv2FfiClientGroupCh
 // # Safety
 // `ch` must be a live group channel.
 int32_t sv2_ffi_client_group_channel_future_jobs_count(const struct Sv2FfiClientGroupChannel *ch);
+
+// Copy the `job_id`s of the group's queued future jobs (in unspecified
+// order) into `out` (capacity `cap` elements), so that each can be read
+// with `sv2_ffi_client_group_channel_future_job()`, for instance to hand
+// the queued jobs to a newly added member channel.
+//
+// When `cap` is smaller than the number of queued future jobs, sets
+// `*needed` (if non-NULL) to the required count and returns
+// `SV2_FFI_ERR_OVERFLOW` without writing `out`; pass `NULL, 0, &needed` to
+// query the count.  On `SV2_FFI_OK`, `*needed` (if non-NULL) receives the
+// count written.
+//
+// # Safety
+// `ch` must be a live group channel, `out` must point at `cap` writable
+// `uint32_t` values (or be NULL when `cap` is 0), and `needed` must be
+// NULL or writable.
+int32_t sv2_ffi_client_group_channel_future_job_ids(const struct Sv2FfiClientGroupChannel *ch,
+                                                    uint32_t *out,
+                                                    uint32_t cap,
+                                                    uint32_t *needed);
 
 // Open a client standard channel from an OpenStandardMiningChannel.Success
 // reply.  Ignores `o->extranonce_size` and `o->no_version_rolling`.
